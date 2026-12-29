@@ -11,7 +11,7 @@
 #include <arm_neon.h>
 #endif
 
-#include "magicBoard.cpp"
+#include "board.cpp"
 
 #include "transposition.cpp"
 #include "search_diagnostics.cpp"
@@ -60,7 +60,7 @@ class Search {
     static constexpr int POSITIVE_NUM = 1 << 30;
     static constexpr int NEGATIVE_NUM = -POSITIVE_NUM;
 
-    MagicBoard* board;
+    Board* board;
     static inline vector<TTEntry> ttable;
     // Set by SearchThreadPool before searching; 0 = main thread (authoritative for
     // reported bestmove/PV/info output), >0 = Lazy SMP helper threads.
@@ -156,7 +156,7 @@ class Search {
     // check it, so other games pay nothing.
     bool kbnPly = false;
 
-    void initSearch(MagicBoard& currentBoard) {
+    void initSearch(Board& currentBoard) {
         this->board = &currentBoard;
         kbnPly = currentBoard.isKbnVsK();
         nodes = 0;
@@ -282,7 +282,7 @@ class Search {
 
             logIterationResult(depth, eval, bestMoveLine);
 
-            if (eval >= MagicBoard::mateThreshold && depth >= 7) {
+            if (eval >= Board::mateThreshold && depth >= 7) {
                 break;
             }
 
@@ -392,7 +392,7 @@ class Search {
         // TT allocation is deferred to the first search (see ensureTTAllocated).
     }
 
-    void setBoard(MagicBoard& b) {
+    void setBoard(Board& b) {
         this->board = &b;
     }
 
@@ -401,7 +401,7 @@ class Search {
         cout << "TTable: " << ttable.size() << "  " << ttable.capacity() << endl;
     }
 
-    string getBestMove(MagicBoard& currentBoard, int maxDepth) {
+    string getBestMove(Board& currentBoard, int maxDepth) {
         initSearch(currentBoard);
         string bestMove = runSearch(maxDepth);
         board->endSearchAccumulator();
@@ -410,7 +410,7 @@ class Search {
 
     // `go nodes <n>`: iterate to maxSearchDepth but stop once this thread has
     // searched `nodeBudget` nodes (see shouldQuit()).
-    string getBestMoveNodeLimited(MagicBoard& currentBoard, long nodeBudget) {
+    string getBestMoveNodeLimited(Board& currentBoard, long nodeBudget) {
         initSearch(currentBoard);
         maxNodes = max(1L, nodeBudget);
         nodeCheckInterval = roundDownToPow2(max(1L, min(4096L, maxNodes / 10)));
@@ -419,7 +419,7 @@ class Search {
         return bestMove;
     }
 
-    string getBestMove(MagicBoard& currentBoard, int whiteTimeMs, int blackTimeMs, int whiteIncMs, int blackIncMs) {
+    string getBestMove(Board& currentBoard, int whiteTimeMs, int blackTimeMs, int whiteIncMs, int blackIncMs) {
         initSearch(currentBoard);
         time.compute(board, whiteTimeMs, blackTimeMs, whiteIncMs, blackIncMs);
 
@@ -459,7 +459,7 @@ class Search {
         }
 
         if (!board->isKingPresent()) {
-            return -(MagicBoard::checkmateEval - ply);
+            return -(Board::checkmateEval - ply);
         }
 
         // Check transposition table for cached result
@@ -478,7 +478,7 @@ class Search {
                         // been produced via pseudo-legal move gen (stalemate misread as mate).
                         // Falling through forces getLegalMoves(filterIllegal=true) to run,
                         // which correctly identifies stalemate. ttMove is still kept for ordering.
-                        bool mateScore = abs(ttEval) >= MagicBoard::mateThreshold;
+                        bool mateScore = abs(ttEval) >= Board::mateThreshold;
                         bool nearLeaf  = (ply + depth <= 4);
                         if (!(mateScore && nearLeaf)) {
                             if (ttEntry->boundType() == TTFlagExact) {
@@ -538,7 +538,7 @@ class Search {
             int correction = (hist.pawnCorrHist[stm][pawnKey]
                             + hist.nonPawnCorrHist[stm][0][wKey]
                             + hist.nonPawnCorrHist[stm][1][bKey]) / 256;
-            staticEval = std::clamp(rawEval + correction, -MagicBoard::mateThreshold + 1, MagicBoard::mateThreshold - 1);
+            staticEval = std::clamp(rawEval + correction, -Board::mateThreshold + 1, Board::mateThreshold - 1);
             evalStack[ply] = staticEval;
         }
         // "Improving": true when the position is trending better vs two half-moves ago.
@@ -552,7 +552,7 @@ class Search {
         // Improving → smaller margin → prune more (eval is reliable, position trending up).
         // Not improving → larger margin → prune less (eval might be a temporary spike).
         if (depth <= 4 && !pvNode && !inCheck
-            && abs(beta) < MagicBoard::mateThreshold) {
+            && abs(beta) < Board::mateThreshold) {
             int rfpMargin = improving ? 120 : 175;
             if (staticEval - depth * rfpMargin >= beta) {
                 return beta;
@@ -569,12 +569,12 @@ class Search {
             && ttEntry != nullptr
             && ttEntry->depth >= depth - 3
             && ttEntry->boundType() != TTFlagAlpha
-            && abs(ttEval) < MagicBoard::mateThreshold) {
+            && abs(ttEval) < Board::mateThreshold) {
             int sBeta = ttEval - 2 * depth;
             int sScore = negamax(sBeta - 1, sBeta, (depth - 1) / 2, ply, false, true, ttMove);
             if (!shouldStop && sScore < sBeta) {
                 singularExtension = (sScore < sBeta - depth * 3) ? 2 : 1;
-            } else if (!shouldStop && sScore >= beta && abs(sScore) < MagicBoard::mateThreshold) {
+            } else if (!shouldStop && sScore >= beta && abs(sScore) < Board::mateThreshold) {
                 // Multi-cut: ttMove is assumed to fail high (that's the premise of this
                 // whole check), and this reduced search excluding it shows some OTHER
                 // move also fails high over the real beta. Two+ moves cut here, so the
@@ -629,14 +629,14 @@ class Search {
         // early-exits on the first legal move, so it is ~1 cheap test in normal positions.
         if (legalMoves.empty() || !board->hasLegalMove(legalMoves)) {
             if (inCheck) {
-                return -(MagicBoard::checkmateEval - ply);   // checkmate
+                return -(Board::checkmateEval - ply);   // checkmate
             } else {
-                return -(MagicBoard::stalemateEval);         // stalemate (draw, == 0)
+                return -(Board::stalemateEval);         // stalemate (draw, == 0)
             }
         }
 
         // null move pruning (reuses staticEval computed above — no extra getBoardEval call)
-        if (nullAllowed && !pvNode && board->getGamePhase() > 0 && depth > 2 && abs(beta) < MagicBoard::mateThreshold && staticEval >= beta) {
+        if (nullAllowed && !pvNode && board->hasNonPawnMaterial() && depth > 2 && abs(beta) < Board::mateThreshold && staticEval >= beta) {
             stats.nullAttempt++;
             moveStack[ply] = MOVE_NONE;
             pieceStack[ply] = ' ';
@@ -655,7 +655,7 @@ class Search {
         // probcut: if a capture beats beta + margin at reduced depth, prune immediately.
         // Only at non-PV nodes, depth >= 5, not in check, away from mate.
         static constexpr int PROBCUT_MARGIN = 200;
-        if (!pvNode && depth >= 5 && !inCheck && abs(beta) < MagicBoard::mateThreshold) {
+        if (!pvNode && depth >= 5 && !inCheck && abs(beta) < Board::mateThreshold) {
             int pcBeta = beta + PROBCUT_MARGIN;
             MoveList pcMoves = legalMoves;  // copy since we'll selection-sort destructively
             for (int i = 0; i < pcMoves.size(); i++) {
@@ -740,7 +740,7 @@ class Search {
             static constexpr int futilityMargin[] = {0, 150, 300, 450, 600};
             if (ply > 0 && isQuiet && !inCheck && depth <= 4 && moveIdx > 0
                 && !pvNode
-                && abs(alpha) < MagicBoard::mateThreshold
+                && abs(alpha) < Board::mateThreshold
                 && staticEval + futilityMargin[depth] + (improving ? 80 : 0) <= alpha) {
                 stats.futilePrune++;
                 continue;
@@ -753,7 +753,7 @@ class Search {
                 // Quiet SEE threshold: -50 * d * sqrt(d), precomputed for d=0..6
                 static constexpr int quietSeeThreshold[] = {0, -50, -141, -260, -400, -559, -735};
                 int seeThreshold = isQuiet ? quietSeeThreshold[depth] : -100 * depth;
-                MagicBoard::Color opp = (board->turn == MagicBoard::WHITE) ? MagicBoard::BLACK : MagicBoard::WHITE;
+                Board::Color opp = (board->turn == Board::WHITE) ? Board::BLACK : Board::WHITE;
                 if (board->isSquareAttackedByColor(toSq(m.move), opp)
                     && board->see(m) < seeThreshold) {
                     stats.seePrune++;
@@ -903,7 +903,7 @@ class Search {
             }
         }
 
-        if (!inCheck && std::abs(maxEval) < MagicBoard::mateThreshold) {
+        if (!inCheck && std::abs(maxEval) < Board::mateThreshold) {
             int stm = board->turn;
             int refEval = (rawEval + staticEval) / 2;
             int diff = (maxEval - refEval) * 256;
@@ -945,7 +945,7 @@ class Search {
         }
 
         if (!board->isKingPresent()) {
-            return -(MagicBoard::checkmateEval - ply);
+            return -(Board::checkmateEval - ply);
         }
 
         bool inCheck = board->isKingInCheck();
@@ -965,7 +965,7 @@ class Search {
         int boardEval;
         if (inCheck) {
             // Can't stand pat under check — worst case is checkmate here
-            boardEval = -(MagicBoard::checkmateEval - ply);
+            boardEval = -(Board::checkmateEval - ply);
         } else {
             boardEval = kbnAdj(board->getBoardEval(), ply);
             if (boardEval >= beta) return boardEval;
@@ -982,13 +982,13 @@ class Search {
 
         if (legalMoves.empty()) {
             // In check with no moves = checkmate; otherwise no captures = quiet position
-            return inCheck ? -(MagicBoard::checkmateEval - ply) : boardEval;
+            return inCheck ? -(Board::checkmateEval - ply) : boardEval;
         }
 
         uint16_t noMove = MOVE_NONE;
         scoreMoves(legalMoves, noMove, noMove, noMove);
 
-        int maxEval = inCheck ? -(MagicBoard::checkmateEval - ply) : alpha;
+        int maxEval = inCheck ? -(Board::checkmateEval - ply) : alpha;
         int delta = 300;
         int32_t sc[MoveList::MAX_MOVES + 4];
         loadScores(legalMoves, sc);
@@ -999,7 +999,7 @@ class Search {
             stats.qMovesConsidered++;
 
             // Once we've found a non-losing evasion, stop searching quiet evasions
-            if (inCheck && maxEval > -MagicBoard::mateThreshold && isQuiet) break;
+            if (inCheck && maxEval > -Board::mateThreshold && isQuiet) break;
 
             // delta pruning and SEE pruning don't apply when forced to evade check
             if (!inCheck) {
@@ -1041,23 +1041,23 @@ class Search {
     // means the side to move is winning and a draw is exactly 0, so the shift always moves toward 0.
     inline int kbnAdj(int eval, int ply) const {
         if (!kbnPly) return eval;
-        if (eval > 0 && eval < MagicBoard::mateThreshold) return eval - KbnEval::SCALE * ply;
-        if (eval < 0 && eval > -MagicBoard::mateThreshold) return eval + KbnEval::SCALE * ply;
+        if (eval > 0 && eval < Board::mateThreshold) return eval - KbnEval::SCALE * ply;
+        if (eval < 0 && eval > -Board::mateThreshold) return eval + KbnEval::SCALE * ply;
         return eval;
     }
 
     // Convert root-relative mate score to position-relative for TT storage
     inline int mateScoreToTT(int eval, int ply) const {
-        if (eval >= MagicBoard::mateThreshold) return eval + ply;
-        if (eval <= -MagicBoard::mateThreshold) return eval - ply;
+        if (eval >= Board::mateThreshold) return eval + ply;
+        if (eval <= -Board::mateThreshold) return eval - ply;
         if (kbnPly) return eval > 0 ? eval + KbnEval::SCALE * ply : eval < 0 ? eval - KbnEval::SCALE * ply : 0;
         return eval;
     }
 
     // Convert position-relative mate score from TT back to root-relative
     inline int mateScoreFromTT(int eval, int ply) const {
-        if (eval >= MagicBoard::mateThreshold) return eval - ply;
-        if (eval <= -MagicBoard::mateThreshold) return eval + ply;
+        if (eval >= Board::mateThreshold) return eval - ply;
+        if (eval <= -Board::mateThreshold) return eval + ply;
         if (kbnPly) return eval > 0 ? eval - KbnEval::SCALE * ply : eval < 0 ? eval + KbnEval::SCALE * ply : 0;
         return eval;
     }
@@ -1180,7 +1180,7 @@ class Search {
                       uint16_t counterMove = MOVE_NONE,
                       char prevPc = ' ', int prevSq = -1,
                       char prev2Pc = ' ', int prev2Sq = -1) {
-        const int* pv = board->pieceValue;
+        const int* pv = board->pieceValue.data();
         bool hasContHist  = (prevPc  != ' ' && prevSq  >= 0);
         bool hasCont2Hist = (prev2Pc != ' ' && prev2Sq >= 0);
         int pi  = hasContHist  ? hist.pieceIdx(prevPc)  : 0;

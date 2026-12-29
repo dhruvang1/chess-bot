@@ -52,16 +52,6 @@ static inline string moveToUci(uint16_t m) {
     return s;
 }
 
-static inline uint16_t uciToMove(const string& uci) {
-    if (uci.length() < 4) return MOVE_NONE;
-    int from = (uci[0] - 'a') + (uci[1] - '1') * 8;
-    int to = (uci[2] - 'a') + (uci[3] - '1') * 8;
-    if (uci.length() == 5) {
-        return encodePromo(from, to, uci[4]);
-    }
-    return encodeMove(from, to);
-}
-
 struct Move {
     uint16_t move = MOVE_NONE;
     char movePiece = ' ';
@@ -82,16 +72,6 @@ struct Move {
 
     Move(uint16_t move, char movePiece, char capturePiece)
         : move(move), movePiece(movePiece), capturePiece(capturePiece), isCapture(true) {}
-
-    // Compatibility constructors for board.cpp (string-based move generation)
-    Move(const string& uci, char movePiece)
-        : move(uciToMove(uci)), movePiece(movePiece) {}
-
-    Move(const string& uci, char movePiece, bool isCastle, bool isPromotion)
-        : move(uciToMove(uci)), movePiece(movePiece), isPromotion(isPromotion), isCastle(isCastle) {}
-
-    Move(const string& uci, char movePiece, char capturePiece)
-        : move(uciToMove(uci)), movePiece(movePiece), capturePiece(capturePiece), isCapture(true) {}
 };
 
 struct MoveList {

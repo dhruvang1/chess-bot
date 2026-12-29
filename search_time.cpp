@@ -1,7 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <climits>
-#include "magicBoard.cpp"  // for MagicBoard; pragma-once no-ops when search.cpp already pulled it in
+#include "board.cpp"  // for Board; pragma-once no-ops when search.cpp already pulled it in
 using namespace std;
 
 // Time-control state for one search: soft/hard limits (re-derived once per `go` by
@@ -25,9 +25,9 @@ struct SearchTime {
     // phase-aware time allocation: spend less in opening, more in middle game.
     // Divisors interpolate between no-increment (conservative, avoids flagging)
     // and full-increment (aggressive) based on actual increment: t=0 at 0ms, t=1 at 1s+.
-    void compute(MagicBoard* board, int whiteTimeMs, int blackTimeMs, int whiteIncMs, int blackIncMs) {
-        const int actualTimeLeft = (board->turn == MagicBoard::WHITE) ? whiteTimeMs : blackTimeMs;
-        int myInc = (board->turn == MagicBoard::WHITE) ? whiteIncMs : blackIncMs;
+    void compute(Board* board, int whiteTimeMs, int blackTimeMs, int whiteIncMs, int blackIncMs) {
+        const int actualTimeLeft = (board->turn == Board::WHITE) ? whiteTimeMs : blackTimeMs;
+        int myInc = (board->turn == Board::WHITE) ? whiteIncMs : blackIncMs;
         int myTimeLeft = max(1, actualTimeLeft - MOVE_OVERHEAD_MS);
 
         incMs = myInc;

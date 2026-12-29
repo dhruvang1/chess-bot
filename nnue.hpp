@@ -1,8 +1,11 @@
 #pragma once
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <string>
 #ifdef __ARM_NEON
 #include <arm_neon.h>
@@ -13,7 +16,7 @@
 // ---------------------------------------------------------------------------
 // Architecture: HalfKAv2-HM with horizontally-mirrored king buckets
 //   Input  : 768 × 16 king buckets = 12,288 features per perspective
-//   Hidden : 1024 neurons (SCReLU activation)
+//   Hidden : 1280 neurons (SCReLU activation)
 //   Output : 8 material-count buckets (one selected per position)
 //
 // Mirroring rule (mirrors bullet's ChessBucketsMirrored):
@@ -46,25 +49,170 @@ static constexpr int NNUE_QB             = 64;
 static constexpr int NNUE_SCALE          = 400;
 
 struct alignas(64) NNUEWeights {
-    int16_t l0w[NNUE_INPUT][NNUE_HIDDEN];          // 12288 × 1024 feature weights
+    int16_t l0w[NNUE_INPUT][NNUE_HIDDEN];          // 12288 × 1280 feature weights
     int16_t l0b[NNUE_HIDDEN];                       // hidden bias
-    int16_t l1w[NNUE_OUTPUT_BUCKETS][2 * NNUE_HIDDEN];  // 8 × 2048, saved as [buckets][neurons]
+    int16_t l1w[NNUE_OUTPUT_BUCKETS][2 * NNUE_HIDDEN];  // 8 × 2560, saved as [buckets][neurons]
     int16_t l1b[NNUE_OUTPUT_BUCKETS];               // 8 output biases
 };
 
-static NNUEWeights nnueWeights;
-static bool nnueLoaded = false;
+// A network file is these four arrays back to back (bullet's quantised.bin), zero-padded by
+// the trainer to a multiple of 64 bytes. NNUE_PAYLOAD_BYTES is the smallest valid file.
+static constexpr size_t NNUE_PAYLOAD_BYTES =
+    sizeof(NNUEWeights::l0w) + sizeof(NNUEWeights::l0b) +
+    sizeof(NNUEWeights::l1w) + sizeof(NNUEWeights::l1b);
+static_assert(offsetof(NNUEWeights, l0b) == sizeof(NNUEWeights::l0w) &&
+              offsetof(NNUEWeights, l1w) == offsetof(NNUEWeights, l0b) + sizeof(NNUEWeights::l0b) &&
+              offsetof(NNUEWeights, l1b) == offsetof(NNUEWeights, l1w) + sizeof(NNUEWeights::l1w),
+              "NNUEWeights must have no padding between members: it is overlaid on the file bytes");
 
-inline bool loadNNUE(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    f.read(reinterpret_cast<char*>(nnueWeights.l0w), sizeof(nnueWeights.l0w));
-    f.read(reinterpret_cast<char*>(nnueWeights.l0b), sizeof(nnueWeights.l0b));
-    // .transpose() in bullet converts column-major to row-major = [BUCKETS][2*HIDDEN]
-    f.read(reinterpret_cast<char*>(nnueWeights.l1w), sizeof(nnueWeights.l1w));
-    f.read(reinterpret_cast<char*>(nnueWeights.l1b), sizeof(nnueWeights.l1b));
-    nnueLoaded = f.good();
-    return nnueLoaded;
+// ---------------------------------------------------------------------------
+// Network storage
+//
+// The default net is compiled into the executable (incbin, as Stockfish and Berserk do), so
+// the binary runs standalone. It can be replaced at runtime with `--nnue <path>` or
+// `setoption name NNUEPath value <path>`; both go through loadNNUE() below.
+//
+// Build-time: -DEVALFILE=\"/abs/path/net.bin\" picks the embedded file (CMake: -DEVALFILE=...,
+// default nnue/quantised.bin). -DNNUE_EMBEDDING_OFF builds without one (tests, MSVC).
+// The embed emits global asm symbols, so this header must be compiled into one TU only.
+// ---------------------------------------------------------------------------
+#if defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF)
+#define NNUE_EMBEDDING_OFF
+#endif
+
+#ifndef NNUE_EMBEDDING_OFF
+#ifndef EVALFILE
+#define EVALFILE "nnue/quantised.bin"   // resolved against the assembler's cwd: build from the repo root
+#endif
+#define INCBIN_SILENCE_BITCODE_WARNING
+#define INCBIN_ALIGNMENT_INDEX 6        // 64 bytes: every 2560-byte weight row starts on a cache line
+#include "incbin.h"
+INCBIN(EmbeddedNNUE, EVALFILE);         // -> gEmbeddedNNUEData[], gEmbeddedNNUEEnd, gEmbeddedNNUESize
+#endif
+
+// The active net. Points into the embedded blob (read-only, zero-copy) or into nnueOwned.
+// Only valid while nnueLoaded is true; every hot path already checks that flag.
+static const NNUEWeights* nnueWeights = nullptr;
+static bool nnueLoaded = false;
+static std::unique_ptr<NNUEWeights> nnueOwned;   // backing store when the net isn't the embedded blob
+static std::string nnueSource;                   // "embedded" or the file path, for `info string`
+static std::string nnueIdCache;                 // lazily computed nnueId() of the active net
+
+inline bool nnueFail(std::string* err, const std::string& msg) {
+    if (err) *err = msg;
+    return false;
+}
+
+inline bool nnueSizeOk(size_t bytes) {
+    return bytes >= NNUE_PAYLOAD_BYTES && bytes < NNUE_PAYLOAD_BYTES + 64;
+}
+
+inline std::string nnueSizeMismatch(size_t bytes) {
+    return "size is " + std::to_string(bytes) + " bytes, expected " + std::to_string(NNUE_PAYLOAD_BYTES) +
+           " (+ up to 63 padding) for " + std::to_string(NNUE_HIDDEN) + " hidden / " +
+           std::to_string(NNUE_OUTPUT_BUCKETS) + " output buckets: wrong architecture?";
+}
+
+inline bool hasEmbeddedNNUE() {
+#ifdef NNUE_EMBEDDING_OFF
+    return false;
+#else
+    return true;
+#endif
+}
+
+// Switch to the network compiled into the binary.
+inline bool useEmbeddedNNUE(std::string* err = nullptr) {
+#ifdef NNUE_EMBEDDING_OFF
+    return nnueFail(err, "this build has no embedded network (NNUE_EMBEDDING_OFF)");
+#else
+    const size_t size = gEmbeddedNNUESize;
+    if (!nnueSizeOk(size)) return nnueFail(err, "embedded network " + nnueSizeMismatch(size));
+    if (reinterpret_cast<uintptr_t>(gEmbeddedNNUEData) % alignof(NNUEWeights) == 0) {
+        nnueWeights = reinterpret_cast<const NNUEWeights*>(gEmbeddedNNUEData);
+        nnueOwned.reset();
+    } else {
+        // Defensive: the linker honoured INCBIN_ALIGNMENT_INDEX on every target seen so far.
+        std::unique_ptr<NNUEWeights> copy(new NNUEWeights);
+        std::memcpy(copy.get(), gEmbeddedNNUEData, NNUE_PAYLOAD_BYTES);
+        nnueWeights = copy.get();
+        nnueOwned = std::move(copy);
+    }
+    nnueSource = "embedded";
+    nnueIdCache.clear();
+    nnueLoaded = true;
+    return true;
+#endif
+}
+
+// Load a network file, replacing the active net. All-or-nothing: on failure (missing file,
+// wrong size, short read) the previously active net stays in place and `err` says why.
+inline bool loadNNUE(const std::string& path, std::string* err = nullptr) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return nnueFail(err, "cannot open " + path);
+    const std::streamoff size = f.tellg();
+    if (size < 0 || !nnueSizeOk((size_t)size)) return nnueFail(err, path + ": " + nnueSizeMismatch((size_t)size));
+    f.seekg(0);
+    std::unique_ptr<NNUEWeights> buf(new NNUEWeights);   // over-aligned new: 64-byte aligned, not zeroed
+    if (!f.read(reinterpret_cast<char*>(buf.get()), NNUE_PAYLOAD_BYTES))
+        return nnueFail(err, "read error: " + path);
+    nnueWeights = buf.get();
+    nnueOwned = std::move(buf);    // frees the previous heap net, if there was one
+    nnueSource = path;
+    nnueIdCache.clear();
+    nnueLoaded = true;
+    return true;
+}
+
+// Short content hash naming a net, in the spirit of Stockfish's nn-<hash>.nnue: our files are
+// all called quantised.bin, so the name says nothing, but the same weights always get the same id
+// (embedded, loaded from any path, with or without trainer padding). Not cryptographic and not
+// comparable with sha256sum: it exists to tell nets apart in logs and `uci` output.
+inline std::string nnueIdOf(const NNUEWeights* w) {
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(w);
+    constexpr uint64_t K = 0x9E3779B97F4A7C15ULL;
+    uint64_t h[4] = {K, K * 3, K * 5, K * 7};
+    auto rotl = [](uint64_t x, int r) { return (x << r) | (x >> (64 - r)); };
+    size_t i = 0;
+    for (; i + 32 <= NNUE_PAYLOAD_BYTES; i += 32) {
+        for (int k = 0; k < 4; k++) {
+            uint64_t x;
+            std::memcpy(&x, p + i + 8 * k, 8);
+            h[k] = rotl((h[k] ^ x) * K, 31);
+        }
+    }
+    for (; i < NNUE_PAYLOAD_BYTES; i++) h[0] = rotl((h[0] ^ p[i]) * K, 31);
+    uint64_t f = h[0] ^ rotl(h[1], 13) ^ rotl(h[2], 27) ^ rotl(h[3], 41);
+    f ^= f >> 33;  f *= 0xFF51AFD7ED558CCDULL;  f ^= f >> 33;
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "nn-%012llx", (unsigned long long)(f & 0xFFFFFFFFFFFFULL));
+    return buf;
+}
+
+// Id of the active net (empty if none). Computed on first use: hashing touches all 31 MB.
+inline const std::string& nnueId() {
+    if (nnueIdCache.empty() && nnueLoaded) nnueIdCache = nnueIdOf(nnueWeights);
+    return nnueIdCache;
+}
+
+// Id of the net compiled into the binary, independent of what is currently active
+// (the advertised default of the NNUEPath option). Empty if the build has none.
+inline const std::string& nnueEmbeddedId() {
+    static const std::string id = []() -> std::string {
+#ifdef NNUE_EMBEDDING_OFF
+        return "";
+#else
+        if (!nnueSizeOk(gEmbeddedNNUESize)) return "";
+        return nnueIdOf(reinterpret_cast<const NNUEWeights*>(gEmbeddedNNUEData));
+#endif
+    }();
+    return id;
+}
+
+// One line for `info string`, e.g. "nn-5c1f0a9e3b7d (30MiB, (12288, 1280, 8)) from embedded".
+inline std::string nnueDescription() {
+    return nnueId() + " (" + std::to_string(NNUE_PAYLOAD_BYTES >> 20) + "MiB, (" + std::to_string(NNUE_INPUT) +
+           ", " + std::to_string(NNUE_HIDDEN) + ", " + std::to_string(NNUE_OUTPUT_BUCKETS) + ")) from " + nnueSource;
 }
 
 // ---------------------------------------------------------------------------
@@ -150,30 +298,30 @@ inline void getFeatureIndices(char piece, int sq, int wKingSq, int bKingSq,
 }
 
 inline void accAdd(int16_t* acc, int featureIdx) {
-    const int16_t* row = nnueWeights.l0w[featureIdx];
+    const int16_t* row = nnueWeights->l0w[featureIdx];
     for (int i = 0; i < NNUE_HIDDEN; i++)
         acc[i] += row[i];
 }
 
 inline void accSub(int16_t* acc, int featureIdx) {
-    const int16_t* row = nnueWeights.l0w[featureIdx];
+    const int16_t* row = nnueWeights->l0w[featureIdx];
     for (int i = 0; i < NNUE_HIDDEN; i++)
         acc[i] -= row[i];
 }
 
 // Fused quiet update: acc += w[add1] - w[sub1]  (one combined pass, half the bandwidth)
 inline void accFusedQuiet(int16_t* acc, int sub1, int add1) {
-    const int16_t* rowSub = nnueWeights.l0w[sub1];
-    const int16_t* rowAdd = nnueWeights.l0w[add1];
+    const int16_t* rowSub = nnueWeights->l0w[sub1];
+    const int16_t* rowAdd = nnueWeights->l0w[add1];
     for (int i = 0; i < NNUE_HIDDEN; i++)
         acc[i] += static_cast<int16_t>(rowAdd[i] - rowSub[i]);
 }
 
 // Fused capture update: acc += w[add1] - w[sub1] - w[sub2]  (one pass, two-thirds the bandwidth)
 inline void accFusedCapture(int16_t* acc, int sub1, int sub2, int add1) {
-    const int16_t* rowSub1 = nnueWeights.l0w[sub1];
-    const int16_t* rowSub2 = nnueWeights.l0w[sub2];
-    const int16_t* rowAdd  = nnueWeights.l0w[add1];
+    const int16_t* rowSub1 = nnueWeights->l0w[sub1];
+    const int16_t* rowSub2 = nnueWeights->l0w[sub2];
+    const int16_t* rowAdd  = nnueWeights->l0w[add1];
     for (int i = 0; i < NNUE_HIDDEN; i++)
         acc[i] += static_cast<int16_t>(rowAdd[i] - rowSub1[i] - rowSub2[i]);
 }
@@ -184,17 +332,17 @@ inline void accFusedCapture(int16_t* acc, int sub1, int sub2, int add1) {
 // without a separate copy. Weight delta is truncated to int16 before the add.
 inline void accFusedQuietFrom(int16_t* __restrict__ dst, const int16_t* __restrict__ src,
                               int sub1, int add1) {
-    const int16_t* rowSub = nnueWeights.l0w[sub1];
-    const int16_t* rowAdd = nnueWeights.l0w[add1];
+    const int16_t* rowSub = nnueWeights->l0w[sub1];
+    const int16_t* rowAdd = nnueWeights->l0w[add1];
     for (int i = 0; i < NNUE_HIDDEN; i++)
         dst[i] = static_cast<int16_t>(src[i] + static_cast<int16_t>(rowAdd[i] - rowSub[i]));
 }
 
 inline void accFusedCaptureFrom(int16_t* __restrict__ dst, const int16_t* __restrict__ src,
                                 int sub1, int sub2, int add1) {
-    const int16_t* rowSub1 = nnueWeights.l0w[sub1];
-    const int16_t* rowSub2 = nnueWeights.l0w[sub2];
-    const int16_t* rowAdd  = nnueWeights.l0w[add1];
+    const int16_t* rowSub1 = nnueWeights->l0w[sub1];
+    const int16_t* rowSub2 = nnueWeights->l0w[sub2];
+    const int16_t* rowAdd  = nnueWeights->l0w[add1];
     for (int i = 0; i < NNUE_HIDDEN; i++)
         dst[i] = static_cast<int16_t>(src[i] + static_cast<int16_t>(rowAdd[i] - rowSub1[i] - rowSub2[i]));
 }
@@ -213,12 +361,12 @@ inline void accApplyMany(int16_t* __restrict__ dst, const int16_t* __restrict__ 
         int16x8_t r[REGS];
         for (int j = 0; j < REGS; j++) r[j] = vld1q_s16(src + t + j * 8);
         for (int k = 0; k < n; k++) {
-            const int16_t* add = nnueWeights.l0w[d[k].add1] + t;
-            const int16_t* sb1 = nnueWeights.l0w[d[k].sub1] + t;
+            const int16_t* add = nnueWeights->l0w[d[k].add1] + t;
+            const int16_t* sb1 = nnueWeights->l0w[d[k].sub1] + t;
             for (int j = 0; j < REGS; j++)
                 r[j] = vaddq_s16(r[j], vsubq_s16(vld1q_s16(add + j * 8), vld1q_s16(sb1 + j * 8)));
             if (d[k].sub2 != -1) {
-                const int16_t* sb2 = nnueWeights.l0w[d[k].sub2] + t;
+                const int16_t* sb2 = nnueWeights->l0w[d[k].sub2] + t;
                 for (int j = 0; j < REGS; j++) r[j] = vsubq_s16(r[j], vld1q_s16(sb2 + j * 8));
             }
         }
@@ -238,7 +386,7 @@ inline void accApplyMany(int16_t* __restrict__ dst, const int16_t* __restrict__ 
 inline int nnueForward(const int16_t* __restrict__ stm_acc,
                        const int16_t* __restrict__ ntm_acc,
                        int bucket) {
-    const int16_t* stm_w = nnueWeights.l1w[bucket];
+    const int16_t* stm_w = nnueWeights->l1w[bucket];
     const int16_t* ntm_w = stm_w + NNUE_HIDDEN;
 
     const int16x8_t vec_zero = vdupq_n_s16(0);
@@ -272,7 +420,7 @@ inline int nnueForward(const int16_t* __restrict__ stm_acc,
     const int64_t ntm_total = vgetq_lane_s64(n64, 0) + vgetq_lane_s64(n64, 1);
 
     int32_t output = (int32_t)(stm_total / NNUE_QA) + (int32_t)(ntm_total / NNUE_QA);
-    output += nnueWeights.l1b[bucket];
+    output += nnueWeights->l1b[bucket];
     return (int)(output * NNUE_SCALE / (NNUE_QA * NNUE_QB));
 }
 
@@ -284,7 +432,7 @@ inline int nnueForward(const int16_t* __restrict__ stm_acc,
                        const int16_t* __restrict__ ntm_acc,
                        int bucket) {
     int64_t output1 = 0, output2 = 0;
-    const int16_t* stm_w = nnueWeights.l1w[bucket];
+    const int16_t* stm_w = nnueWeights->l1w[bucket];
     const int16_t* ntm_w = stm_w + NNUE_HIDDEN;
     for (int i = 0; i < NNUE_HIDDEN; i += 64) {
         int32_t sb = 0, nb = 0;
@@ -298,7 +446,7 @@ inline int nnueForward(const int16_t* __restrict__ stm_acc,
         output2 += nb;
     }
     int32_t output = (int32_t)(output1 / NNUE_QA) + (int32_t)(output2 / NNUE_QA);
-    output += nnueWeights.l1b[bucket];
+    output += nnueWeights->l1b[bucket];
     return (int)(output * NNUE_SCALE / (NNUE_QA * NNUE_QB));
 }
 
@@ -308,7 +456,7 @@ inline int nnueForward(const int16_t* __restrict__ stm_acc,
                        const int16_t* __restrict__ ntm_acc,
                        int bucket) {
     int64_t output1 = 0, output2 = 0;
-    const int16_t* stm_w = nnueWeights.l1w[bucket];
+    const int16_t* stm_w = nnueWeights->l1w[bucket];
     const int16_t* ntm_w = stm_w + NNUE_HIDDEN;
     for (int i = 0; i < NNUE_HIDDEN; i += 64) {
         int32_t sb = 0, nb = 0;
@@ -322,7 +470,7 @@ inline int nnueForward(const int16_t* __restrict__ stm_acc,
         output2 += nb;
     }
     int32_t output = (int32_t)(output1 / NNUE_QA) + (int32_t)(output2 / NNUE_QA);
-    output += nnueWeights.l1b[bucket];
+    output += nnueWeights->l1b[bucket];
     return (int)(output * NNUE_SCALE / (NNUE_QA * NNUE_QB));
 }
 #endif

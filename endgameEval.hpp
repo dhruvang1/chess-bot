@@ -1,8 +1,8 @@
 #pragma once
-// Endgame-specific eval helpers used by MagicBoard::getBoardEval(). A genuinely
+// Endgame-specific eval helpers used by Board::getBoardEval(). A genuinely
 // standalone header (all functions take the board state they need as explicit
 // parameters) so it compiles and lints on its own — split out purely to keep
-// magicBoard.cpp from growing without bound.
+// board.cpp from growing without bound.
 #include <cstdint>
 #include <bitset>
 #include <vector>

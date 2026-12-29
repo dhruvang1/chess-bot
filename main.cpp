@@ -24,14 +24,19 @@ int main(int argc, char* argv[]) {
     }
     initLMR();  // must run once, single-threaded, before any Search worker threads spawn
 
-    if (bench) {
-        if (!nnuePath.empty() && !loadNNUE(nnuePath)) {
-            cerr << "Error: NNUE file not found or invalid: " << nnuePath << endl;
-            return 1;
-        }
-        return runBench(benchDepth);
+    // Pick the network before any Board exists, so each Board builds its accumulator on
+    // construction. --nnue <path> overrides the embedded default; a bad path is fatal.
+    // A build without an embedded net (NNUE_EMBEDDING_OFF) starts empty and waits for
+    // `setoption name NNUEPath`, as it always has.
+    string nnueErr;
+    if (!nnuePath.empty() ? !loadNNUE(nnuePath, &nnueErr)
+                          : (hasEmbeddedNNUE() && !useEmbeddedNNUE(&nnueErr))) {
+        cerr << "Error: NNUE: " << nnueErr << endl;
+        return 1;
     }
-    auto* uci = new Uci(datagen, nnuePath);
+
+    if (bench) return runBench(benchDepth);
+    auto* uci = new Uci(datagen);
     string msg;
     while (getline(cin, msg)) {
         uci->handle(msg);

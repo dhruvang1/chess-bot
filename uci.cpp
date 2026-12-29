@@ -14,26 +14,25 @@ using namespace std;
 class Uci {
 
     private:
-    MagicBoard board;
+    Board board;
     SearchThreadPool pool;
     int maxDepth = 64;
     int moves = 0;
     bool fromFen = false;
     bool chess960 = false;
     bool datagen = false;
+    bool nnueAnnounced = false;   // `info string NNUE evaluation using ...` printed for the active net
     ofstream datagenFile;
     int gameCount = 0;
     string openingFen;
     static inline vector<string> openingsWhite{"e2e4", "d2d4", "c2c4"};
     static inline unordered_map<string, vector<string>> openingsBlack;
 
-    void initNnue(const string& nnuePath) {
-        if (nnuePath.empty()) return; // no path → use HCE
-        if (!loadNNUE(nnuePath)) {
-            cerr << "Error: NNUE file not found or invalid: " << nnuePath << endl;
-            exit(1);
-        }
-        board.rebuildAccumulator();
+    // Stockfish-style: say which net is evaluating, once per (re)load, at the first isready/go.
+    void announceNnue() {
+        if (nnueAnnounced || !nnueLoaded) return;
+        nnueAnnounced = true;
+        cout << "info string NNUE evaluation using " << nnueDescription() << endl;
     }
 
     vector<string> tokenize(const string &msg) {
@@ -52,8 +51,8 @@ class Uci {
     }
 
     public:
-    Uci(bool datagen = false, const string& nnuePath = "") : datagen(datagen) {
-        initNnue(nnuePath);
+    // The network must already be selected (main.cpp) so `board` builds its accumulator.
+    Uci(bool datagen = false) : datagen(datagen) {
         srand(time(NULL));
         if (datagen) {
             auto ts = chrono::duration_cast<chrono::seconds>(chrono::system_clock::now().time_since_epoch()).count();
@@ -85,10 +84,13 @@ class Uci {
             cout << "option name MaxDepth type spin default 64 min 1 max 64" << endl;
             cout << "option name Hash type spin default " << DEFAULT_HASH_MB << " min 1 max 65536" << endl;
             cout << "option name Threads type spin default 1 min 1 max 128" << endl;
-            cout << "option name NNUEPath type string default <empty>" << endl;
+            // Default is the embedded net's id (Stockfish prints its EvalFile name the same way).
+            cout << "option name NNUEPath type string default "
+                 << (nnueEmbeddedId().empty() ? "<empty>" : nnueEmbeddedId()) << endl;
             cout << "option name UCI_Chess960 type check default false" << endl;
             cout << "uciok" << endl;
         } else if (msg == "isready") {
+            announceNnue();
             cout << "readyok" << endl;
         } else if (tokens[0] == "setoption") {
             // setoption name <Name> value <Value>
@@ -110,16 +112,22 @@ class Uci {
                         if (i > 4) path += " ";
                         path += tokens[i];
                     }
-                    if (!loadNNUE(path)) {
-                        cout << "info string NNUE error: file not found: " << path << endl;
+                    // <empty>, a blank path, or the advertised default (the embedded net's id) → embedded net.
+                    string err;
+                    bool toEmbedded = path.empty() || path == "<empty>" || (hasEmbeddedNNUE() && path == nnueEmbeddedId());
+                    bool ok = toEmbedded ? useEmbeddedNNUE(&err) : loadNNUE(path, &err);
+                    if (!ok) {
+                        // The previously active net stays in place.
+                        cout << "info string NNUE error: " << err << endl;
                     } else {
                         board.rebuildAccumulator();
-                        cout << "info string NNUE enabled: " << path << endl;
+                        nnueAnnounced = false;
+                        announceNnue();
                     }
                 }
             }
         } else if (msg == "ucinewgame") {
-            board = MagicBoard();
+            board = Board();
             board.setChess960(chess960); // UCI_Chess960 persists across ucinewgame
             pool.newGame();
             pool.setMaxDepth(maxDepth);
@@ -185,6 +193,7 @@ class Uci {
             }
 
         } else if (tokens[0] == "go") {
+            announceNnue();
             // "go selfplay depth N": engine maintains board state internally,
             // applies bestmove after search, and returns the pre-move FEN for datagen.
             bool isSelfplay = tokens.size() > 1 && tokens[1] == "selfplay";
@@ -231,7 +240,7 @@ class Uci {
             } else {
                 if (datagen) {
                     int eval = pool.lastEval();
-                    if (board.turn == MagicBoard::BLACK) eval = -eval;
+                    if (board.turn == Board::BLACK) eval = -eval;
                     datagenFile << board.getFen() << " | " << eval << "\n";
                     board.processMove(bestMove);
                     moves++;
@@ -247,7 +256,7 @@ class Uci {
             moves--;
         } else if (tokens[0] == "eval") {
             if (tokens.size() > 1) {
-                MagicBoard boardCpy = board;
+                Board boardCpy = board;
                 for(int i = 1; i < tokens.size();i++) {
                     boardCpy.processMove(tokens[i]);
                     cout << tokens[i] << " " << boardCpy.getBoardEval() << endl;
@@ -284,8 +293,8 @@ class Uci {
         } else if (tokens[0] == "fen") {
             cout << board.getFen() << endl;
         } else if (tokens[0] == "print") {
-            cout << board.printBoard(board.turn == MagicBoard::WHITE);
-            string stm = (board.turn == MagicBoard::WHITE) ? "White" : "Black";
+            cout << board.printBoard(board.turn == Board::WHITE);
+            string stm = (board.turn == Board::WHITE) ? "White" : "Black";
             cout << "   Side to move: " << stm << "\n";
             try {
                 int eval = board.getBoardEval();

@@ -9,15 +9,16 @@ Early iterations used Lichess games to generate diversity.
 
 | File | Purpose |
 |---|---|
-| `magicBoard.cpp` | Bitboard board representation, move generation, incremental eval, NNUE accumulator |
+| `board.cpp` | Bitboard board representation, move generation, SEE, NNUE accumulator maintenance |
 | `search.cpp` | Alpha-beta search with iterative deepening |
 | `uci.cpp` | UCI protocol handler |
 | `hash.cpp` | Zobrist hashing |
 | `transposition.cpp` | Transposition table |
-| `nnue.h` | NNUE weight structs, accumulator ops, forward pass |
+| `nnue.hpp` | NNUE weight struct, network loading (embedded default + runtime override), accumulator ops, forward pass |
+| `incbin.h` | [incbin](https://github.com/graphitemaster/incbin) (public domain), embeds the default network in the executable |
 | `kbnEval.hpp` / `kbnNetWeights.hpp` | K+B+N vs K evaluation: tiny net distilled from the exact mate distance (weights are generated) |
-| `magic_constants.h` | Magic numbers and slider table init |
-| `move.h` | Move encoding |
+| `magic_constants.hpp` | Magic numbers and slider table init |
+| `move.hpp` | Move encoding |
 
 ## Search
 
@@ -48,12 +49,13 @@ Early iterations used Lichess games to generate diversity.
 
 ## Evaluation
 
-**NNUE** (HalfKAv2-HM, 12288→1024→8, SCReLU, dual perspective, 8 output buckets)
+**NNUE** (HalfKAv2-HM, 12288→1280→8, SCReLU, dual perspective, 8 output buckets)
 - Feature set: HalfKAv2 with horizontal mirroring — 768 features × 16 mirrored king buckets = 12,288 inputs per perspective
 - King mirroring: when king is on files e–h all piece squares are flipped, halving the king-square dimension from 64→32; 32 post-mirror squares mapped to 16 buckets
 - 8 material-count output buckets
 - Accumulators updated incrementally on make; reversed incrementally on undo (no copy overhead)
-- Network loaded via `setoption name NNUEPath value <path>`
+- The default network (`nnue/quantised.bin`) is embedded in the executable, so the binary runs on its own. Override it with `--nnue <path>` on the command line or `setoption name NNUEPath value <path>` (an empty value, `<empty>`, or the default value the engine advertises goes back to the embedded one). Files of the wrong size (e.g. a different architecture) are rejected and the active network is kept.
+- Like Stockfish, the engine names its net: `uci` advertises `option name NNUEPath ... default nn-<hash>` (the embedded net's content hash) and the first `isready`/`go` after each load prints `info string NNUE evaluation using nn-<hash> (30MiB, (12288, 1280, 8)) from embedded`. The hash depends only on the weights, so the same net gets the same id whether embedded or loaded from any path; `bench` prints it on stderr because its node count is specific to the net.
 - Trained with [bullet](https://github.com/jw1912/bullet)
 
 **K+B+N vs K** (`kbnEval.hpp`)
@@ -67,17 +69,21 @@ Requires CMake 3.27+ and a C++20 compiler.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build
+cmake --build build --target chess_magic
 ```
+
+`nnue/quantised.bin` is compiled into the engine, so **committing a new `quantised.bin` changes the default network**. To embed a different file without touching the repo, configure with `-DEVALFILE=/abs/path/net.bin`. Changing the file triggers a rebuild of `main.cpp`. Without CMake, run from the repository root: `c++ -std=c++20 -O3 -march=native -o chess_magic main.cpp` (add `-DEVALFILE='"/abs/path/net.bin"'` to pick another file; `-DNNUE_EMBEDDING_OFF` builds without an embedded net).
 
 ## Tests
 
-Runs `MagicBoard` through test positions checking board state, attack maps, legal moves, evaluation, and Zobrist hashes.
-
 ```bash
-cmake --build build --target test_board
-./build/test_board
+cmake --build build --target test_perft_standard test_perft960 test_net_load
+./build/test_perft_standard      # perft on the standard suite (pass `deep` for depth 6)
+./build/test_perft960            # all 960 Chess960 start positions
+./build/test_net_load            # embedded net, runtime override, size validation
 ```
+
+`test_nnue <net.bin>` prints raw weights and the stage-by-stage forward pass for a few positions, for debugging a new trainer export.
 
 ### K+B+N vs K conversion
 
@@ -127,9 +133,12 @@ node count is identical on every run/machine (a build fingerprint); NPS is the
 metric to compare between builds.
 
 ```bash
-./build/chess_magic --nnue nnue/quantised.bin bench      # default depth 10
-./build/chess_magic --nnue nnue/quantised.bin bench 13   # deeper, less noisy NPS
+./build/chess_magic bench                                 # embedded net, default depth 10
+./build/chess_magic bench 13                              # deeper, less noisy NPS
+./build/chess_magic --nnue other.bin bench                # bench a different net
 ```
+
+The node count depends on the network, so quote the net together with it when comparing fingerprints.
 
 For an A/B NPS comparison, build both revisions and interleave runs
 (`A B A B …`, not `A A A B B B`), then take the median.

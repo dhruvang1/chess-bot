@@ -52,9 +52,11 @@ static const char* benchFens[] = {
 
 inline int runBench(int depth = 10) {
     if (!nnueLoaded) {
-        std::cerr << "bench: no NNUE loaded — run `./chess_magic --nnue <path> bench`" << std::endl;
+        std::cerr << "bench: no NNUE loaded — this build has no embedded net, run `./chess_magic --nnue <path> bench`" << std::endl;
         return 1;
     }
+    // The node count is specific to the net, so say which one (stderr: stdout stays the one result line).
+    std::cerr << "bench: NNUE " << nnueDescription() << std::endl;
     Search::resizeTT(16);  // small, freshly-zeroed shared TT — deterministic
 
     long totalNodes = 0;
@@ -65,7 +67,7 @@ inline int runBench(int depth = 10) {
 
     auto start = std::chrono::high_resolution_clock::now();
     for (const char* fen : benchFens) {
-        MagicBoard board;
+        Board board;
         board.setupFromFen(fen);  // rebuilds the accumulator when an NNUE is loaded
 
         SearchThreadPool pool;  // 1 thread, fresh killers/history — determinism requirement

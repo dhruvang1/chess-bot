@@ -11,7 +11,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
-#include "../magicBoard.cpp"
+#include "../board.cpp"
 
 using namespace std;
 
@@ -1970,7 +1970,7 @@ int main(int argc, char** argv) {
             if (id < loId || id > hiId) continue;
         }
 
-        MagicBoard board;
+        Board board;
         board.setupFromFen(tc.fen);
 
         for (int depth = 1; depth <= maxDepth; depth++) {

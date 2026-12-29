@@ -48,27 +48,27 @@ void runDiagnostics(const std::string& fen, const std::string& label) {
     // --- Stage A: Raw Weights ---
     std::cout << "\n--- Stage A: Raw Weights ---" << std::endl;
     std::cout << "l0w[0][0..3]:";
-    for (int i = 0; i < 4; i++) std::cout << " " << nnueWeights.l0w[0][i];
+    for (int i = 0; i < 4; i++) std::cout << " " << nnueWeights->l0w[0][i];
     std::cout << std::endl;
     std::cout << "l0b[0..3]:";
-    for (int i = 0; i < 4; i++) std::cout << " " << nnueWeights.l0b[i];
+    for (int i = 0; i < 4; i++) std::cout << " " << nnueWeights->l0b[i];
     std::cout << std::endl;
 
-    const int16_t* l1w_flat = reinterpret_cast<const int16_t*>(nnueWeights.l1w);
+    const int16_t* l1w_flat = reinterpret_cast<const int16_t*>(nnueWeights->l1w);
     std::cout << "l1w_flat[0..7]:";
     for (int i = 0; i < 8; i++) std::cout << " " << l1w_flat[i];
     std::cout << std::endl;
     std::cout << "l1b[0..7]:";
-    for (int i = 0; i < NNUE_OUTPUT_BUCKETS; i++) std::cout << " " << nnueWeights.l1b[i];
+    for (int i = 0; i < NNUE_OUTPUT_BUCKETS; i++) std::cout << " " << nnueWeights->l1b[i];
     std::cout << std::endl;
 
     int64_t l0w_sum = 0, l0b_sum = 0, l1w_sum = 0, l1b_sum = 0;
     for (int i = 0; i < NNUE_INPUT; i++)
         for (int j = 0; j < NNUE_HIDDEN; j++)
-            l0w_sum += nnueWeights.l0w[i][j];
-    for (int i = 0; i < NNUE_HIDDEN; i++) l0b_sum += nnueWeights.l0b[i];
+            l0w_sum += nnueWeights->l0w[i][j];
+    for (int i = 0; i < NNUE_HIDDEN; i++) l0b_sum += nnueWeights->l0b[i];
     for (int i = 0; i < NNUE_OUTPUT_BUCKETS * 2 * NNUE_HIDDEN; i++) l1w_sum += l1w_flat[i];
-    for (int i = 0; i < NNUE_OUTPUT_BUCKETS; i++) l1b_sum += nnueWeights.l1b[i];
+    for (int i = 0; i < NNUE_OUTPUT_BUCKETS; i++) l1b_sum += nnueWeights->l1b[i];
     std::cout << "checksum: l0w=" << l0w_sum << " l0b=" << l0b_sum
               << " l1w=" << l1w_sum << " l1b=" << l1b_sum << std::endl;
 
@@ -93,8 +93,8 @@ void runDiagnostics(const std::string& fen, const std::string& label) {
     // --- Stage C: Accumulator ---
     std::cout << "\n--- Stage C: Accumulator ---" << std::endl;
     int16_t wAcc[NNUE_HIDDEN], bAcc[NNUE_HIDDEN];
-    memcpy(wAcc, nnueWeights.l0b, sizeof(wAcc));
-    memcpy(bAcc, nnueWeights.l0b, sizeof(bAcc));
+    memcpy(wAcc, nnueWeights->l0b, sizeof(wAcc));
+    memcpy(bAcc, nnueWeights->l0b, sizeof(bAcc));
     for (auto& p : sorted) {
         int wi, bi;
         getFeatureIndices(p.piece, p.sq, pos.wKingSq, pos.bKingSq, wi, bi);
@@ -122,8 +122,8 @@ void runDiagnostics(const std::string& fen, const std::string& label) {
 
     // Forward pass — mirrors nnueForward() exactly
     int64_t dot1 = 0, dot2 = 0;
-    const int16_t* sw = nnueWeights.l1w[bucket];
-    const int16_t* nw = nnueWeights.l1w[bucket] + NNUE_HIDDEN;
+    const int16_t* sw = nnueWeights->l1w[bucket];
+    const int16_t* nw = nnueWeights->l1w[bucket] + NNUE_HIDDEN;
     for (int j = 0; j < NNUE_HIDDEN; j++) {
         int32_t v = stm[j];
         v = v < 0 ? 0 : (v > NNUE_QA ? NNUE_QA : v);
@@ -138,9 +138,9 @@ void runDiagnostics(const std::string& fen, const std::string& label) {
     std::cout << "stm_dot=" << dot1 << " ntm_dot=" << dot2 << std::endl;
     int32_t out = (int32_t)(dot1 / NNUE_QA) + (int32_t)(dot2 / NNUE_QA);
     std::cout << "after_div_QA=" << out << std::endl;
-    out += nnueWeights.l1b[bucket];
+    out += nnueWeights->l1b[bucket];
     std::cout << "after_bias=" << out
-              << " (l1b[" << bucket << "]=" << nnueWeights.l1b[bucket] << ")" << std::endl;
+              << " (l1b[" << bucket << "]=" << nnueWeights->l1b[bucket] << ")" << std::endl;
     int eval = out * NNUE_SCALE / (NNUE_QA * NNUE_QB);
     std::cout << "eval_cp=" << eval << std::endl;
     std::cout << std::endl;
@@ -151,14 +151,15 @@ int main(int argc, char* argv[]) {
         std::cerr << "Usage: test_nnue <path_to_nnue_binary>" << std::endl;
         return 1;
     }
-    if (!loadNNUE(argv[1])) {
-        std::cerr << "Failed to load: " << argv[1] << std::endl;
+    std::string loadErr;
+    if (!loadNNUE(argv[1], &loadErr)) {
+        std::cerr << "Failed to load: " << loadErr << std::endl;
         return 1;
     }
 
     std::ifstream f(argv[1], std::ios::binary | std::ios::ate);
     std::cout << "Loaded: " << argv[1] << std::endl;
-    std::cout << "file_size=" << f.tellg() << " expected=" << sizeof(NNUEWeights) << std::endl;
+    std::cout << "file_size=" << f.tellg() << " expected=" << NNUE_PAYLOAD_BYTES << " (+ up to 63 padding)" << std::endl;
     std::cout << std::endl;
 
     // Stockfish-evaluated positions

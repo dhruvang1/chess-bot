@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
-#include "../magicBoard.cpp"
+#include "../board.cpp"
 
 using namespace std;
 
@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
     int maxDepth = deep ? 6 : 5;
 
     for (const auto& tc : kCases) {
-        MagicBoard board;
+        Board board;
         board.setupFromFen(tc.fen);
 
         int depthLimit = min((size_t)maxDepth, tc.expected.size());
