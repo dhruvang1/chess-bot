@@ -788,9 +788,8 @@ class Search {
             } else {
                 bool doPvs = true;
                 int nextDepth = depth - 1;
-                bool reducible = isQuiet || (m.isLosingCapture && !m.isPromotion);
                 // inCheck refers to pre-move position: don't reduce when responding to check
-                if (moveIdx >= 2 && reducible && depth >= 3 && !inCheck && m.move != hist.killers[2*ply] && m.move != hist.killers[2*ply+1] && m.move != counterMove) {
+                if (moveIdx >= 2 && isQuiet && depth >= 3 && !inCheck && m.move != hist.killers[2*ply] && m.move != hist.killers[2*ply+1] && m.move != counterMove) {
                     int R = lmrTable[min(depth, 63)][min(moveIdx, 63)];
                     if (pvNode) R -= 1;
 
