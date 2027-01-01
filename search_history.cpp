@@ -31,8 +31,8 @@ struct HistoryTables {
     int16_t contHist2[12][64][12][64] = {};
 
     // Capture history: captHist[movingPieceIdx][toSq][capturedPieceType]
-    // Separates capture ordering from quiet ordering. capturedPieceType = pieceIdx(cap)/2
-    // so color is ignored (white queen captured == black queen captured). ~9KB.
+    // Separates capture ordering from quiet ordering. capturedPieceType = pieceIdx(cap)%6
+    // (0-5 = P/N/B/R/Q/K) so color is ignored (white queen captured == black queen captured). ~9KB.
     int16_t captHist[12][64][6] = {};
 
     // Cap history entries to [-MAX_HISTORY, MAX_HISTORY] via gravity. With |bonus|

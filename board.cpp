@@ -1030,57 +1030,62 @@ public:
         return eval;
     }
 
-    int see(int toSq, int fromSq) const {
-        int gain[32];
-        int depth = 0;
+    // Least valuable attacker of `color` that isn't absolutely pinned, skipping the pin lookups
+    // when no enemy slider lines up with the king. 0 if none is left.
+    uint64_t seeNextAttacker(uint64_t attackers, Color color, uint64_t occ, int& pieceVal) const {
+        const uint64_t kingBB = (color == WHITE) ? whiteKing : blackKing;
+        uint64_t candidates = attackers;
+        if (!kingBB) return getLeastValuableAttacker(candidates, color, pieceVal);   // no king (test positions)
 
-        char target = board[toSq];
-        char attacker = board[fromSq];
-
-        uint64_t occ = occupied;
-        uint64_t fromBB = sqToBB(fromSq);
-        occ ^= fromBB;
-
-        gain[depth] = abs(pieceValue[target]);
-
-        // Precompute slider masks for incremental attacker updates inside the loop.
-        // Removing a pawn/bishop/queen can uncover a diagonal slider; removing a rook/queen
-        // can uncover a straight slider. Knights and kings never block sliders.
         const uint64_t diagonals = whiteBishops | blackBishops | whiteQueens | blackQueens;
         const uint64_t parallels = whiteRooks  | blackRooks  | whiteQueens | blackQueens;
+        const uint64_t enemy = (color == WHITE) ? allBlack : allWhite;
+        const int kSq = __builtin_ctzll(kingBB);
+        const uint64_t diagRays = getBishopAttacks(kSq, 0), lineRays = getRookAttacks(kSq, 0);
+        if (!((diagRays & diagonals & enemy) | (lineRays & parallels & enemy)))
+            return getLeastValuableAttacker(candidates, color, pieceVal);   // nothing can pin
 
+        const uint64_t enemySliders = enemy & (diagonals | parallels);
+        uint64_t attackerBB;
+        while ((attackerBB = getLeastValuableAttacker(candidates, color, pieceVal))) {
+            if (!(attackerBB & (diagRays | lineRays)))
+                return attackerBB;            // off every ray from the king: cannot be pinned
+            bool attackedBefore = getAttackersTo(kSq, occ) & enemySliders;
+            bool attackedAfter  = getAttackersTo(kSq, occ ^ attackerBB) & enemySliders;
+            if (!attackedBefore && attackedAfter) { candidates &= ~attackerBB; continue; } // pinned, try next
+            return attackerBB;
+        }
+        return 0;
+    }
+
+    // True iff the static exchange of fromSq capturing on toSq is worth at least `threshold`.
+    // Stops at the first point the result is decided instead of playing out the whole swap list.
+    bool seeGE(int toSq, int fromSq, int threshold) const {
+        const char attacker = board[fromSq];
+
+        // Best case: victim won, never recaptured.
+        int swap = abs(pieceValue[(int)board[toSq]]) - threshold;
+        if (swap < 0) return false;
+        // Worst case: recaptured at once, exchange ends.
+        swap = abs(pieceValue[(int)attacker]) - swap;
+        if (swap <= 0) return true;
+
+        const uint64_t diagonals = whiteBishops | blackBishops | whiteQueens | blackQueens;
+        const uint64_t parallels = whiteRooks  | blackRooks  | whiteQueens | blackQueens;
+        uint64_t occ = occupied ^ sqToBB(fromSq);
         uint64_t attackers = getAttackersTo(toSq, occ) & occ;
-
         Color sideToMove = isPieceOfColor(WHITE, attacker) ? BLACK : WHITE;
-        int attackerVal = abs(pieceValue[attacker]);
 
+        // res: 1 if the mover is at/above the threshold were the exchange to stop now; each capture flips it.
+        int res = 1;
         while (true) {
-            depth++;
-            gain[depth] = attackerVal - gain[depth - 1];
-
-            if (max(-gain[depth - 1], gain[depth]) < 0) break;
-
-            // Skip attackers that are absolutely pinned -- removing one from occ would newly
-            // expose its own king to a slider it wasn't already exposed to. Mirrors the pin
-            // check isLegalMove() does via occAfter, reused here since this loop already
-            // maintains a shrinking `occ` as pieces are removed from the exchange.
-            uint64_t candidates = attackers;
-            uint64_t attackerBB;
-            while ((attackerBB = getLeastValuableAttacker(candidates, sideToMove, attackerVal))) {
-                uint64_t kingBB = (sideToMove == WHITE) ? whiteKing : blackKing;
-                if (!kingBB) break;   // no king on board (test positions) -- nothing to pin against
-                int kSq = __builtin_ctzll(kingBB);
-                uint64_t enemySliders = ((sideToMove == WHITE) ? allBlack : allWhite) & (diagonals | parallels);
-                bool attackedBefore = getAttackersTo(kSq, occ) & enemySliders;
-                bool attackedAfter  = getAttackersTo(kSq, occ ^ attackerBB) & enemySliders;
-                if (!attackedBefore && attackedAfter) { candidates &= ~attackerBB; continue; } // pinned, try next
-                break;   // legal
-            }
+            int nextVal;
+            uint64_t attackerBB = seeNextAttacker(attackers, sideToMove, occ, nextVal);
             if (!attackerBB) break;
+            res ^= 1;
+            if ((swap = nextVal - swap) < res) break;
 
             occ ^= attackerBB;
-            // Incrementally update only the slider directions that the removed piece could uncover,
-            // instead of recomputing all attackers from scratch each iteration.
             if (attackerBB & (whitePawns | blackPawns | diagonals))
                 attackers |= getBishopAttacks(toSq, occ) & diagonals;
             if (attackerBB & parallels)
@@ -1089,16 +1094,11 @@ public:
 
             sideToMove = flipColor(sideToMove);
         }
-
-        while (--depth) {
-            gain[depth - 1] = -max(-gain[depth - 1], gain[depth]);
-        }
-
-        return gain[0];
+        return res;
     }
 
-    int see(const Move& m) const {
-        return see(::toSq(m.move), ::fromSq(m.move));
+    bool seeGE(const Move& m, int threshold) const {
+        return seeGE(::toSq(m.move), ::fromSq(m.move), threshold);
     }
 
     // Call once at the start of each search (before iterative deepening). Records

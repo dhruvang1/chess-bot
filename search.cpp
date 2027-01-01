@@ -667,7 +667,7 @@ class Search {
                 if (!m.isCapture && !m.isPromotion) continue;
                 if (m.move == excludedMove) continue;
                 if (!board->isLegalMove(m)) continue;   // skip pseudo-legal-but-illegal (pinned) moves
-                if (board->see(m) < PROBCUT_MARGIN) continue;
+                if (!board->seeGE(m, PROBCUT_MARGIN)) continue;
                 moveStack[ply] = m.move;
                 pieceStack[ply] = m.movePiece;
                 nodes++;
@@ -750,12 +750,12 @@ class Search {
             // Only call SEE if the destination is actually defended (isSquareThreatened gate)
             // to avoid the expensive getAttackersTo call on uncontested squares.
             if (ply > 0 && !pvNode && !inCheck && depth <= 6 && moveIdx > 0) {
-                // Quiet SEE threshold: -50 * d * sqrt(d), precomputed for d=0..6
-                static constexpr int quietSeeThreshold[] = {0, -50, -141, -260, -400, -559, -735};
+                // Quiet SEE threshold: -35 * d * sqrt(d), precomputed for d=0..6
+                static constexpr int quietSeeThreshold[] = {0, -35, -99, -182, -280, -391, -514};
                 int seeThreshold = isQuiet ? quietSeeThreshold[depth] : -100 * depth;
                 Board::Color opp = (board->turn == Board::WHITE) ? Board::BLACK : Board::WHITE;
                 if (board->isSquareAttackedByColor(toSq(m.move), opp)
-                    && board->see(m) < seeThreshold) {
+                    && !board->seeGE(m, seeThreshold)) {
                     stats.seePrune++;
                     continue;
                 }
@@ -882,10 +882,10 @@ class Search {
                     }
 
                 } else if (m.isCapture) {
-                    int capType = hist.pieceIdx(m.capturePiece) / 2;
+                    int capType = hist.pieceIdx(m.capturePiece) % 6;
                     hist.updateHist(hist.captHist[hist.pieceIdx(m.movePiece)][toSq(m.move)][capType], bonus);
                     for (int q = 0; q < numTriedCaptures - 1; q++) {
-                        hist.updateHist(hist.captHist[hist.pieceIdx(triedCapturePieces[q])][toSq(triedCaptures[q])][hist.pieceIdx(triedCaptureTypes[q]) / 2], -bonus);
+                        hist.updateHist(hist.captHist[hist.pieceIdx(triedCapturePieces[q])][toSq(triedCaptures[q])][hist.pieceIdx(triedCaptureTypes[q]) % 6], -bonus);
                     }
                 }
                 break;
@@ -1192,13 +1192,13 @@ class Search {
                 // SEE can't be negative when the piece on the target square is worth at
                 // least as much as the capturer (the worst case is a 1-for-1 trade), so only
                 // run the full exchange when a bigger piece takes a smaller one. The victim is
-                // read from the board, as see() does, so en passant (empty target) still goes
+                // read from the board, as seeGE() does, so en passant (empty target) still goes
                 // through the full exchange.
                 m.isLosingCapture = abs(pv[(int)board->pieceAt(toSq(m.move))]) < abs(pv[(int)m.movePiece])
-                                 && board->see(m) < 0;
+                                 && !board->seeGE(m, 0);
                 // abs() for color-independent material-magnitude ranking.
                 int mvvlva = abs(MVVLVA_MULT * pv[m.capturePiece] + pv[m.movePiece]);
-                int ch = hist.captHist[hist.pieceIdx(m.movePiece)][toSq(m.move)][hist.pieceIdx(m.capturePiece) / 2];
+                int ch = hist.captHist[hist.pieceIdx(m.movePiece)][toSq(m.move)][hist.pieceIdx(m.capturePiece) % 6];
                 m.score = m.isLosingCapture ? SCORE_LOSING_CAPTURE + mvvlva + ch : SCORE_GOOD_CAPTURE + mvvlva + ch;
             } else if (m.move == killer1)       m.score = SCORE_KILLER1;
             else if (m.move == killer2)         m.score = SCORE_KILLER2;
