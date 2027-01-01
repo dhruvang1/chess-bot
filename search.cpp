@@ -701,7 +701,8 @@ class Search {
         static constexpr int lmpThresholdImp[]    = {0, 8, 14, 22};
         static constexpr int lmpThresholdNotImp[] = {0, 4, 7, 11};
         const int* lmpThreshold = improving ? lmpThresholdImp : lmpThresholdNotImp;
-        bool skipQuietMoves = false;
+        bool skipQuietMoves = false;   // set by LMP, history and futility: no later quiet can pass them
+        bool quietsDemoted = false;
         int moveIdx = -1;
         int32_t sc[MoveList::MAX_MOVES + 4];
         loadScores(legalMoves, sc);
@@ -716,6 +717,13 @@ class Search {
 
             if (skipQuietMoves && isQuiet) {
                 stats.histLmpPrune++;
+                // Push the remaining quiets below everything else so the losing captures still come
+                // next, then stop at the first quiet picked again instead of scanning past each one.
+                if (quietsDemoted) break;
+                quietsDemoted = true;
+                for (int j = i + 1; j < legalMoves.size(); j++)
+                    if (!(legalMoves[j].isCapture || legalMoves[j].isPromotion)) 
+                        sc[j] = INT32_MIN;
                 continue;
             }
 
@@ -723,6 +731,7 @@ class Search {
             if (ply > 0 && !pvNode && isQuiet && !inCheck && depth <= 3 && moveIdx >= lmpThreshold[depth]
                 && m.move != hist.killers[2*ply] && m.move != hist.killers[2*ply+1] && m.move != counterMove) {
                 stats.lmpPrune++;
+                skipQuietMoves = true;
                 continue;
             }
 
@@ -743,6 +752,7 @@ class Search {
                 && abs(alpha) < Board::mateThreshold
                 && staticEval + futilityMargin[depth] + (improving ? 80 : 0) <= alpha) {
                 stats.futilePrune++;
+                skipQuietMoves = true;
                 continue;
             }
 
