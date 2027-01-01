@@ -551,11 +551,11 @@ class Search {
         // Reverse futility pruning: position is so far above beta, skip searching.
         // Improving → smaller margin → prune more (eval is reliable, position trending up).
         // Not improving → larger margin → prune less (eval might be a temporary spike).
-        if (depth <= 4 && !pvNode && !inCheck
+        if (depth <= 5 && !pvNode && !inCheck
             && abs(beta) < Board::mateThreshold) {
-            int rfpMargin = improving ? 120 : 175;
+            int rfpMargin = improving ? 75 : 110;
             if (staticEval - depth * rfpMargin >= beta) {
-                return beta;
+                return (staticEval + beta)/2;
             }
         }
 
