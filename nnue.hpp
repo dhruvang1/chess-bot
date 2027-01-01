@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -98,6 +99,17 @@ static std::unique_ptr<NNUEWeights> nnueOwned;   // backing store when the net i
 static std::string nnueSource;                   // "embedded" or the file path, for `info string`
 static std::string nnueIdCache;                 // lazily computed nnueId() of the active net
 
+// Raw network output per position, shared by all search threads. Slot = (upper 32 hash bits << 32) | output,
+// so key and value are read and written as one word and a racing thread can never see a torn pair.
+constexpr int      EVAL_CACHE_BITS = 18;   // 2 MB: stays in L2, a bigger table measured no faster
+constexpr uint64_t EVAL_CACHE_MASK = (1ull << EVAL_CACHE_BITS) - 1;
+static std::atomic<uint64_t> gEvalCache[1ull << EVAL_CACHE_BITS];
+
+// Outputs belong to one net: drop them whenever the active net changes.
+inline void clearEvalCache() {
+    for (auto& e : gEvalCache) e.store(0, std::memory_order_relaxed);
+}
+
 inline bool nnueFail(std::string* err, const std::string& msg) {
     if (err) *err = msg;
     return false;
@@ -140,6 +152,7 @@ inline bool useEmbeddedNNUE(std::string* err = nullptr) {
     }
     nnueSource = "embedded";
     nnueIdCache.clear();
+    clearEvalCache();
     nnueLoaded = true;
     return true;
 #endif
@@ -160,6 +173,7 @@ inline bool loadNNUE(const std::string& path, std::string* err = nullptr) {
     nnueOwned = std::move(buf);    // frees the previous heap net, if there was one
     nnueSource = path;
     nnueIdCache.clear();
+    clearEvalCache();
     nnueLoaded = true;
     return true;
 }

@@ -341,6 +341,7 @@ public:
         // Set up the pending ply slot: clear its delta list and mark both sides dirty.
         // The NNUE delta emitters below append to this slot.
         // undoMove decrements accIndex.
+        if (accActive) ensureAcc(accIndex);   // a cached eval left this ply's accumulator stale
         pendingPly = nextAccSlot();
         las.plyDeltas[pendingPly] = {};
         las.accStack[pendingPly].correct[0] = las.accStack[pendingPly].correct[1] = false;
@@ -578,6 +579,7 @@ public:
     void processNullMove() {
         evalCalculated = false;
         // Null move makes no piece changes: zero deltas, both sides inherit parent acc lazily.
+        if (accActive) ensureAcc(accIndex);   // a cached eval left this ply's accumulator stale
         pendingPly = nextAccSlot();
         las.plyDeltas[pendingPly] = {};
         las.accStack[pendingPly].correct[0] = las.accStack[pendingPly].correct[1] = false;
@@ -823,24 +825,8 @@ public:
                 blackKnights | blackBishops | blackRooks | blackQueens) != 0;
     }
 
-    int getBoardEval() {
-        if (evalCalculated) {
-            return eval;
-        }
-
-        if (!nnueLoaded) {
-            throw std::runtime_error("NNUE not loaded — set NNUEPath via setoption before searching");
-        }
-
-        // The accumulator stack is a search stack indexed by accIndex. Outside a
-        // search (accActive == false — the `eval`/`print` debug commands, datagen
-        // between moves) there is no valid chain, so rebuild slot 0 for the current
-        // position and read it directly.
-        int ply = accIndex;
-        if (!accActive) {
-            rebuildBothAccs();   // slot 0 := current position
-            ply = 0;
-        }
+    // Bring ply's accumulators up to date from the nearest valid ancestor.
+    void ensureAcc(int ply) {
         for (int side = 0; side < 2; side++) {
             if (las.accStack[ply].correct[side]) continue;
 
@@ -902,12 +888,42 @@ public:
             }
             las.accStack[ply].correct[side] = true;
         }
+    }
 
-        bool stmWhite = (turn == WHITE);
-        int bucket = (__builtin_popcountll(occupied) - 2) / 4;
-        eval = nnueForward(stmWhite ? las.accStack[ply].acc[0] : las.accStack[ply].acc[1],
-                           stmWhite ? las.accStack[ply].acc[1] : las.accStack[ply].acc[0],
-                           bucket);
+    int getBoardEval() {
+        if (evalCalculated) {
+            return eval;
+        }
+
+        if (!nnueLoaded) {
+            throw std::runtime_error("NNUE not loaded — set NNUEPath via setoption before searching");
+        }
+
+        // The accumulator stack is a search stack indexed by accIndex. Outside a
+        // search (accActive == false — the `eval`/`print` debug commands, datagen
+        // between moves) there is no valid chain, so rebuild slot 0 for the current
+        // position and read it directly.
+        int ply = accIndex;
+        if (!accActive) {
+            rebuildBothAccs();   // slot 0 := current position
+            ply = 0;
+        }
+        // The net output depends only on the position. A hit skips the forward pass and leaves the
+        // accumulator stale; it is brought up to date in processMove, and only if this node moves.
+        const uint64_t hash = getHash();
+        std::atomic<uint64_t>& slot = gEvalCache[hash & EVAL_CACHE_MASK];
+        const uint64_t cached = accActive ? slot.load(std::memory_order_relaxed) : 0;
+        if (cached != 0 && (uint32_t)(cached >> 32) == (uint32_t)(hash >> 32)) {
+            eval = (int32_t)(uint32_t)cached;
+        } else {
+            ensureAcc(ply);
+            bool stmWhite = (turn == WHITE);
+            int bucket = (__builtin_popcountll(occupied) - 2) / 4;
+            eval = nnueForward(stmWhite ? las.accStack[ply].acc[0] : las.accStack[ply].acc[1],
+                               stmWhite ? las.accStack[ply].acc[1] : las.accStack[ply].acc[0],
+                               bucket);
+            if (accActive) slot.store(((uint64_t)(hash >> 32) << 32) | (uint32_t)eval, std::memory_order_relaxed);
+        }
 
         // In basic mating endgames NNUE doesn't guide the king to the corner.
         // Gate on bare king: one bitwise comparison, zero cost in middlegame.

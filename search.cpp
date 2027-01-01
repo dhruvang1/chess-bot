@@ -1109,6 +1109,7 @@ class Search {
     // so the line is resident by the time the child node probes it.
     static inline void prefetchTT(uint64_t hash) {
         __builtin_prefetch(&ttable[ttBucket(hash)]);
+        __builtin_prefetch(&gEvalCache[hash & EVAL_CACHE_MASK]);
     }
 
     TTEntry* getTTEntry(uint64_t hash) {
